@@ -339,6 +339,11 @@ form > .three:first-child label, form > .two:first-child label { margin-top: 0; 
     background: var(--text); color: var(--bg); font-size: 15px; font-weight: 550; text-align: center;
 }
 .toast.error { background: var(--danger); color: #fff; }
+.toast.has-action { display: flex; align-items: center; justify-content: space-between; gap: 12px; text-align: left; padding: 8px 8px 8px 16px; }
+.toast-action {
+    flex: none; min-height: 40px; padding: 0 16px; border: 0; border-radius: 9px;
+    background: color-mix(in srgb, var(--bg) 18%, transparent); color: inherit; font: inherit; font-weight: 700; cursor: pointer;
+}
 @media (prefers-color-scheme: dark) { .toast.error { color: #1a0605; } }
 
 .gate { max-width: 420px; margin: 0 auto; min-height: 100dvh; display: flex; flex-direction: column; justify-content: center; gap: 12px; padding: 24px; }

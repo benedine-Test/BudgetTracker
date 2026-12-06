@@ -61,16 +61,35 @@ public class Toast
 {
     public string? Message { get; private set; }
     public bool IsError { get; private set; }
+    /// <summary>A button beside the message (e.g. Undo), or null.</summary>
+    public string? ActionLabel { get; private set; }
+    private Func<Task>? _action;
     public event Action? Changed;
     private int _version;
 
-    public void Show(string message, bool isError = false)
+    public void Show(string message, bool isError = false) => Set(message, isError, null, null, isError ? 6000 : 3500);
+
+    /// <summary>A message with a button, kept up longer so there's time to tap it.</summary>
+    public void Show(string message, string actionLabel, Func<Task> action) => Set(message, false, actionLabel, action, 7000);
+
+    /// <summary>Runs the button's action once, and clears the message first so it can't be tapped twice.</summary>
+    public async Task RunActionAsync()
+    {
+        var action = _action;
+        if (action is null) return;
+        Set(null, false, null, null, 0);
+        await action();
+    }
+
+    private void Set(string? message, bool isError, string? actionLabel, Func<Task>? action, int ms)
     {
         Message = message;
         IsError = isError;
+        ActionLabel = actionLabel;
+        _action = action;
         var mine = ++_version;
         Changed?.Invoke();
-        _ = HideLater(mine, isError ? 6000 : 3500);
+        if (message is not null) _ = HideLater(mine, ms);
     }
 
     public void Error(string message) => Show(message, true);
@@ -80,6 +99,8 @@ public class Toast
         await Task.Delay(ms);
         if (version != _version) return;
         Message = null;
+        ActionLabel = null;
+        _action = null;
         Changed?.Invoke();
     }
 }

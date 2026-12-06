@@ -139,7 +139,13 @@ public record AllocationSlice(string AssetClass, decimal ValueBase, decimal Perc
 public record PortfolioSummary(decimal TotalCostBase, decimal TotalValueBase, decimal UnrealisedPnlBase,
     decimal? UnrealisedPnlPct, List<AllocationSlice> Allocation, List<HoldingValue> Holdings);
 
-public record CategoriseResult(TransactionDto Transaction, string? LearnedPattern, int ReFiled);
+public record CategoriseResult(TransactionDto Transaction, string? LearnedPattern, int ReFiled, CategoryUndo? Undo);
+
+/// <summary>What one category tap changed, sent back as-is to undo it.</summary>
+public record CategoryUndo(int CategoryId, List<CategoryUndoEntry> Entries, CategoryUndoRule? Rule);
+public record CategoryUndoEntry(int Id, int? PreviousCategoryId, bool PreviousConfirmed);
+public record CategoryUndoRule(string Pattern, int? PreviousCategoryId, int PreviousPriority, bool PreviousLearned);
+public record UndoResult(int Restored);
 
 public record HoldingSave(string Symbol, string Name, string AssetClass, string? Platform,
     decimal Units, decimal AverageCost, string Currency, decimal? LastPrice, decimal? FxToBase,
@@ -255,6 +261,12 @@ public class Api(HttpClient http)
         using var r = await Send(HttpMethod.Post, $"api/transactions/{id}/categorise",
             new { categoryId, learnRule, applyToSimilar = learnRule });
         return (await r.Content.ReadFromJsonAsync<CategoriseResult>(Json))!;
+    }
+
+    public async Task<int> UndoCategorise(CategoryUndo undo)
+    {
+        using var r = await Send(HttpMethod.Post, "api/transactions/categorise/undo", undo);
+        return (await r.Content.ReadFromJsonAsync<UndoResult>(Json))!.Restored;
     }
 
     public Task<TransactionDto> Transaction(int id) => Get<TransactionDto>($"api/transactions/{id}");

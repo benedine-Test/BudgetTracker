@@ -363,9 +363,11 @@ else
         try
         {
             var result = await Api.Categorise(selected.Id, c.Id, learn);
-            Toast.Show(result.ReFiled > 0
+            var message = result.ReFiled > 0
                 ? $"Filed under {c.Name}. {result.ReFiled} similar {(result.ReFiled == 1 ? "entry" : "entries")} moved too."
-                : $"Filed under {c.Name}.");
+                : $"Filed under {c.Name}.";
+            if (result.Undo is { } undo) Toast.Show(message, "Undo", () => UndoCategorise(undo));
+            else Toast.Show(message);
             selected = null;
             await Load();
         }
@@ -376,6 +378,21 @@ else
         finally
         {
             busy = false;
+        }
+    }
+
+    private async Task UndoCategorise(CategoryUndo undo)
+    {
+        try
+        {
+            var restored = await Api.UndoCategorise(undo);
+            Toast.Show(restored == 0 ? "Nothing to undo: it was changed again since." : "Undone.");
+            await Load();
+            StateHasChanged();
+        }
+        catch (ApiException e)
+        {
+            Toast.Error(e.Message);
         }
     }
 

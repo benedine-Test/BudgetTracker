@@ -310,42 +310,27 @@ public static class TransactionEndpoints
         });
 
         // Categorise + teach: fixes this one, saves a rule, and re-files similar unconfirmed ones.
+        // Hands back what it changed (undo), for the app's Undo button.
         api.MapPost("/transactions/{id:int}/categorise", async (int id, Categorise body, BudgetDbContext db,
             Categorizer categorizer, CancellationToken ct) =>
         {
-            var t = await db.Transactions.FirstOrDefaultAsync(x => x.Id == id, ct);
-            if (t is null) return Results.NotFound();
-            if (!await db.Categories.AnyAsync(c => c.Id == body.CategoryId, ct))
-                return Results.BadRequest(new { message = $"Category {body.CategoryId} doesn't exist." });
-
-            t.CategoryId = body.CategoryId;
-            t.CategoryConfirmed = true;
-
-            string? pattern = null;
-            var reFiled = 0;
-            if (body.LearnRule)
+            RecategoriseResult? r;
+            try
             {
-                pattern = MerchantText.Normalize(body.Pattern ?? MerchantText.SuggestPattern(t.Merchant));
-                if (pattern.Length >= 3)
-                {
-                    await categorizer.LearnAsync(pattern, body.CategoryId, ct);
-                    if (body.ApplyToSimilar)
-                    {
-                        var others = await db.Transactions.Where(x => x.Id != id && !x.CategoryConfirmed && !x.IsIncome).ToListAsync(ct);
-                        foreach (var o in others.Where(o => MerchantText.Normalize(o.Merchant).Contains(pattern, StringComparison.Ordinal)))
-                        {
-                            o.CategoryId = body.CategoryId;
-                            reFiled++;
-                        }
-                    }
-                }
-                else pattern = null; // too short to be a safe rule
+                r = await Recategorise.ApplyAsync(db, categorizer, id, body.CategoryId, body.LearnRule, body.Pattern, body.ApplyToSimilar, ct);
             }
-
-            await db.SaveChangesAsync(ct);
-            await LoadRefsAsync(db, t, ct);
-            return Results.Ok(new { transaction = ToDto(t), learnedPattern = pattern, reFiled });
+            catch (ArgumentException e)
+            {
+                return Results.BadRequest(new { message = e.Message });
+            }
+            if (r is null) return Results.NotFound();
+            await LoadRefsAsync(db, r.Transaction, ct);
+            return Results.Ok(new { transaction = ToDto(r.Transaction), learnedPattern = r.LearnedPattern, reFiled = r.ReFiled, undo = r.Undo });
         });
+
+        // Takes back one category tap: the entry, the entries it moved with it, and the shop rule.
+        api.MapPost("/transactions/categorise/undo", async (CategoryUndo body, BudgetDbContext db, CancellationToken ct) =>
+            Results.Ok(new { restored = await Recategorise.UndoAsync(db, body, ct) }));
 
         api.MapDelete("/transactions/{id:int}", async (int id, BudgetDbContext db, BudgetService budgets, CancellationToken ct) =>
         {

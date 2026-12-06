@@ -47,7 +47,13 @@ else
 
 @if (Toast.Message is not null)
 {
-    <div class="toast @(Toast.IsError ? "error" : "")" role="@(Toast.IsError ? "alert" : "status")">@Toast.Message</div>
+    <div class="toast @(Toast.IsError ? "error" : "") @(Toast.ActionLabel is null ? "" : "has-action")" role="@(Toast.IsError ? "alert" : "status")">
+        <span>@Toast.Message</span>
+        @if (Toast.ActionLabel is not null)
+        {
+            <button type="button" class="toast-action" @onclick="Toast.RunActionAsync">@Toast.ActionLabel</button>
+        }
+    </div>
 }
 
 @code {
