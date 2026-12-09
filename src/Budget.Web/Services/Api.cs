@@ -18,11 +18,21 @@ public record BudgetSummary(DateOnly PeriodStart, DateOnly PeriodEndExclusive, i
 public record TransactionDto(int Id, DateTimeOffset OccurredAt, decimal Amount, string Currency, bool IsIncome,
     string Merchant, string? Card, string? Notes, string Source, string? MergedSources,
     int? CategoryId, string? Category, string? Bucket, bool CategoryConfirmed, int? AccountId, string? Account,
-    decimal? MyShare = null, string? SharedWith = null, decimal? Owed = null, decimal Repaid = 0, int? RepaysId = null)
+    decimal? MyShare = null, string? SharedWith = null, decimal? Owed = null, decimal Repaid = 0, int? RepaysId = null,
+    string? PlanProvider = null, int? PlanInstalments = null, DateOnly? PlanFirstDue = null, decimal? PlanFee = null,
+    int PlanPaid = 0, decimal? PlanLeft = null, DateOnly? PlanNextDue = null, decimal? PlanNextAmount = null, int? PaysPlanId = null)
 {
     /// <summary>What it costs you: your share of a bill you paid for others too, else all of it.</summary>
     public decimal Counted => MyShare ?? Amount;
+    /// <summary>Bought on Atome, SPayLater or another pay-later plan.</summary>
+    public bool IsPlan => PlanProvider is not null && PlanInstalments is > 0;
 }
+
+// ---- Buy now, pay later (Atome, SPayLater) ----
+public record InstalmentDto(int Number, DateOnly Due, decimal Owed, decimal Counted, bool Paid);
+public record PlanDto(TransactionDto Purchase, List<InstalmentDto> Schedule, int Paid, decimal PaidAmount, decimal Left,
+    List<TransactionDto> Payments);
+public record PlanList(decimal Left, decimal DueThisPeriod, List<PlanDto> Plans);
 
 /// <summary>On money out of a bank account: the card it paid, if that side is in the app, and the card its wording points to.</summary>
 public record CardPaymentDto(TransactionDto? OnCard, int? SuggestedAccountId);
@@ -100,7 +110,7 @@ public record AskStatus(bool Configured);
 public record DismissedDto(int Id, string Pattern, decimal Amount, DateTime CreatedAtUtc);
 
 public record AccountsSummary(decimal InAccounts, decimal OwedOnCards, decimal Net, string Currency,
-    int UnassignedSinceOldest, List<AccountDto> Accounts, decimal OwedToYou = 0);
+    int UnassignedSinceOldest, List<AccountDto> Accounts, decimal OwedToYou = 0, decimal OwedOnPlans = 0);
 
 public record ColumnMap(string? Date, List<string>? Description, string? Debit, string? Credit,
     string? Amount, string? Direction, string? Balance);
@@ -225,6 +235,7 @@ public class Api(HttpClient http)
         {
             case "sort": parts.Add("uncategorised=true"); break;
             case "shared": parts.Add("shared=true"); break;
+            case "plans": parts.Add("plans=true"); break;
             case "needs" or "wants" or "savings" or "income": parts.Add($"bucket={filter}"); break;
         }
         if (!string.IsNullOrWhiteSpace(from)) parts.Add($"from={Uri.EscapeDataString(from)}");
@@ -282,6 +293,34 @@ public class Api(HttpClient http)
     /// <summary>Bills with money still owed back, the ones a repayment of <paramref name="amount"/> fits first.</summary>
     public Task<OwedList> Owed(decimal? amount = null) =>
         Get<OwedList>("api/owed" + (amount is { } a ? "?amount=" + a.ToString(System.Globalization.CultureInfo.InvariantCulture) : ""));
+
+    // ---- Buy now, pay later ----
+    /// <summary>firstDue yyyy-MM-dd, or null for the provider's usual first payment date.</summary>
+    public async Task<TransactionDto> SetPlan(int id, string provider, int instalments, string? firstDue, decimal? fee)
+    {
+        using var r = await Send(HttpMethod.Put, $"api/transactions/{id}/plan", new { provider, instalments, firstDue, fee });
+        return (await r.Content.ReadFromJsonAsync<TransactionDto>(Json))!;
+    }
+
+    public async Task<TransactionDto> ClearPlan(int id)
+    {
+        using var r = await Send(HttpMethod.Delete, $"api/transactions/{id}/plan");
+        return (await r.Content.ReadFromJsonAsync<TransactionDto>(Json))!;
+    }
+
+    public Task<PlanDto> Plan(int id) => Get<PlanDto>($"api/transactions/{id}/plan");
+
+    public Task<PlanList> Plans() => Get<PlanList>("api/plans");
+
+    /// <summary>Links money out already in the app as a payment toward a plan.</summary>
+    public Task<TransactionDto> LinkPlanPayment(int planId, int paymentId) =>
+        Post<TransactionDto>($"api/transactions/{planId}/plan/payments", new { paymentId });
+
+    /// <summary>Records a payment that isn't in the app yet (date ISO with offset).</summary>
+    public Task<TransactionDto> RecordPlanPayment(int planId, decimal amount, string date, int? accountId) =>
+        Post<TransactionDto>($"api/transactions/{planId}/plan/payments", new { amount, date, accountId });
+
+    public Task UnlinkPlanPayment(int paymentId) => Send(HttpMethod.Delete, $"api/transactions/{paymentId}/pays-plan");
 
     public Task<CardPaymentDto> CardPayment(int id) => Get<CardPaymentDto>($"api/transactions/{id}/card-payment");
 

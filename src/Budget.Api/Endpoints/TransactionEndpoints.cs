@@ -27,6 +27,16 @@ public record ShareUpdate(decimal? MyShare, string? SharedWith);
 /// <summary>Either an existing money-in entry (RepaymentId), or a new one to record (Amount, Date, AccountId, Note).</summary>
 public record RepaymentIn(int? RepaymentId, decimal? Amount, string? Date, int? AccountId, string? Note);
 
+/// <summary>Provider: Atome | SPayLater | Other. FirstDue yyyy-MM-dd; empty = the provider's usual first date.</summary>
+public record PlanSet(string Provider, int Instalments, string? FirstDue, decimal? Fee);
+/// <summary>Either an existing money-out entry (PaymentId), or a new one to record (Amount, Date, AccountId).</summary>
+public record PlanPaymentIn(int? PaymentId, decimal? Amount, string? Date, int? AccountId);
+public record InstalmentDto(int Number, DateOnly Due, decimal Owed, decimal Counted, bool Paid);
+public record PlanDto(TransactionDto Purchase, IReadOnlyList<InstalmentDto> Schedule, int Paid, decimal PaidAmount, decimal Left,
+    IReadOnlyList<TransactionDto> Payments);
+/// <param name="DueThisPeriod">Instalments due from the start of this pay period to its end, paid or not.</param>
+public record PlanList(decimal Left, decimal DueThisPeriod, IReadOnlyList<PlanDto> Plans);
+
 public record PaysCard(int AccountId);
 /// <param name="OnCard">On money out of a bank account: the same payment arriving on a card, if it's in the app.</param>
 /// <param name="SuggestedAccountId">The card the bank's wording points to, when it can tell.</param>
@@ -37,7 +47,9 @@ public record TransactionDto(
     int Id, DateTimeOffset OccurredAt, decimal Amount, string Currency, bool IsIncome,
     string Merchant, string? Card, string? Notes, string Source, string? MergedSources,
     int? CategoryId, string? Category, string? Bucket, bool CategoryConfirmed, int? AccountId, string? Account,
-    decimal? MyShare = null, string? SharedWith = null, decimal? Owed = null, decimal Repaid = 0, int? RepaysId = null);
+    decimal? MyShare = null, string? SharedWith = null, decimal? Owed = null, decimal Repaid = 0, int? RepaysId = null,
+    string? PlanProvider = null, int? PlanInstalments = null, DateOnly? PlanFirstDue = null, decimal? PlanFee = null,
+    int PlanPaid = 0, decimal? PlanLeft = null, DateOnly? PlanNextDue = null, decimal? PlanNextAmount = null, int? PaysPlanId = null);
 
 public record OwedDto(TransactionDto Bill, decimal Owed, decimal Repaid);
 public record OwedList(decimal Total, IReadOnlyList<OwedDto> Bills);
@@ -47,16 +59,24 @@ public static class TransactionEndpoints
     public static TransactionDto ToDto(Transaction t) => ToDto(t, 0);
 
     /// <param name="repaid">For a shared bill, the repayments linked to it so far.</param>
-    public static TransactionDto ToDto(Transaction t, decimal repaid) => new(
-        t.Id,
-        new DateTimeOffset(DateTime.SpecifyKind(t.OccurredAtUtc, DateTimeKind.Utc)).ToOffset(TimeSpan.FromHours(8)),
-        t.Amount, t.Currency, t.IsIncome, t.Merchant, t.CardName, t.Notes,
-        t.Source.ToString(), t.MergedSources, t.CategoryId, t.Category?.Name, t.Category?.Bucket.ToString(),
-        t.CategoryConfirmed, t.AccountId, t.Account?.Name,
-        t.MyShare, t.SharedWith, t.MyShare is null ? null : SharedBills.Owed(t, repaid), repaid, t.RepaysId);
+    /// <param name="planPaid">For an instalment plan, the payments linked to it so far.</param>
+    public static TransactionDto ToDto(Transaction t, decimal repaid, (int Count, decimal Amount) planPaid = default)
+    {
+        var plan = t.IsPlan ? InstalmentPlans.Status(t, planPaid) : null;
+        return new(
+            t.Id,
+            new DateTimeOffset(DateTime.SpecifyKind(t.OccurredAtUtc, DateTimeKind.Utc)).ToOffset(TimeSpan.FromHours(8)),
+            t.Amount, t.Currency, t.IsIncome, t.Merchant, t.CardName, t.Notes,
+            t.Source.ToString(), t.MergedSources, t.CategoryId, t.Category?.Name, t.Category?.Bucket.ToString(),
+            t.CategoryConfirmed, t.AccountId, t.Account?.Name,
+            t.MyShare, t.SharedWith, t.MyShare is null ? null : SharedBills.Owed(t, repaid), repaid, t.RepaysId,
+            plan is null ? null : t.PlanProvider, t.PlanInstalments, t.PlanFirstDue, t.PlanFee,
+            plan?.Paid ?? 0, plan?.Left, plan?.Next?.Due, plan?.Next?.Owed, t.PaysPlanId);
+    }
 
     private static async Task<TransactionDto> ToDtoAsync(BudgetDbContext db, Transaction t, CancellationToken ct) =>
-        ToDto(t, t.MyShare is null ? 0 : (await SharedBills.RepaidAsync(db, [t.Id], ct)).GetValueOrDefault(t.Id));
+        ToDto(t, t.MyShare is null ? 0 : (await SharedBills.RepaidAsync(db, [t.Id], ct)).GetValueOrDefault(t.Id),
+            t.IsPlan ? (await InstalmentPlans.PaymentsAsync(db, [t.Id], ct)).GetValueOrDefault(t.Id) : default);
 
     public static void MapTransactionEndpoints(this RouteGroupBuilder api)
     {
@@ -114,6 +134,8 @@ public static class TransactionEndpoints
             await svc.LinkByCardAsync(tx, ct);
             db.Transactions.Add(tx);
             await svc.AbsorbPendingFaresAsync(tx, ct);
+            // An "ATOME" or "SPAYLATER" charge typed in by hand pays the plan it fits, unless a category was picked.
+            if (body.CategoryId is null) await new InstalmentPlans(db, clock).AutoLinkAsync(tx, ct);
             await db.SaveChangesAsync(ct);
             await LoadRefsAsync(db, tx, ct);
             return Results.Created($"/api/transactions/{tx.Id}", ToDto(tx));
@@ -159,7 +181,7 @@ public static class TransactionEndpoints
 
         api.MapGet("/transactions", async (BudgetDbContext db, Clock clock,
             string? from, string? to, int? categoryId, string? bucket, bool? uncategorised, string? q, int? take,
-            int? accountId, bool? shared, CancellationToken ct) =>
+            int? accountId, bool? shared, bool? plans, CancellationToken ct) =>
         {
             var query = db.Transactions.AsNoTracking().Include(t => t.Category).Include(t => t.Account).AsQueryable();
 
@@ -179,6 +201,7 @@ public static class TransactionEndpoints
             if (accountId is int aid) query = aid == 0 ? query.Where(t => t.AccountId == null) : query.Where(t => t.AccountId == aid);
             if (uncategorised == true) query = query.Where(t => t.CategoryId == null);
             if (shared == true) query = query.Where(t => t.MyShare != null && !t.IsIncome);
+            if (plans == true) query = query.Where(t => (t.PlanProvider != null && !t.IsIncome) || t.PaysPlanId != null);
             if (!string.IsNullOrWhiteSpace(bucket) && Enum.TryParse<Bucket>(bucket, true, out var b))
                 query = query.Where(t => t.Category != null && t.Category.Bucket == b);
             if (!string.IsNullOrWhiteSpace(q))
@@ -190,7 +213,8 @@ public static class TransactionEndpoints
             var rows = await query.OrderByDescending(t => t.OccurredAtUtc).ThenByDescending(t => t.Id)
                 .Take(Math.Clamp(take ?? 100, 1, 1000)).ToListAsync(ct);
             var repaid = await SharedBills.RepaidAsync(db, rows.Where(t => t.MyShare != null).Select(t => t.Id), ct);
-            return Results.Ok(rows.Select(t => ToDto(t, repaid.GetValueOrDefault(t.Id))));
+            var planPaid = await InstalmentPlans.PaymentsAsync(db, rows.Where(t => t.PlanProvider != null).Select(t => t.Id), ct);
+            return Results.Ok(rows.Select(t => ToDto(t, repaid.GetValueOrDefault(t.Id), planPaid.GetValueOrDefault(t.Id))));
         });
 
         api.MapGet("/transactions/{id:int}", async (int id, BudgetDbContext db, CancellationToken ct) =>
@@ -212,6 +236,23 @@ public static class TransactionEndpoints
                 var repaid = (await SharedBills.RepaidAsync(db, [t.Id], ct)).GetValueOrDefault(t.Id);
                 if (newAmount < mine + repaid)
                     return Results.BadRequest(new { message = $"This bill is shared: your share and what's been paid back come to {TransactionService.Money(mine + repaid, t.Currency)}. Lower your share first." });
+            }
+            if (newAmount != t.Amount && t.IsPlan)
+            {
+                var paid = (await InstalmentPlans.PaymentsAsync(db, [t.Id], ct)).GetValueOrDefault(t.Id).Amount;
+                if (newAmount + (t.PlanFee ?? 0) < paid)
+                    return Results.BadRequest(new { message = $"{TransactionService.Money(paid, t.Currency)} has been paid toward this plan already. Unlink those payments first." });
+            }
+            if (body.AccountId is > 0 && t.PlanProvider is not null)
+                return Results.BadRequest(new { message = "This was bought on an instalment plan, so it isn't paid from an account: each payment is. Record the payments instead." });
+            if (body.CategoryId is int newCat && newCat != t.CategoryId && t.PaysPlanId is not null)
+                return Results.BadRequest(new { message = "This pays an instalment, so it's counted on the purchase. Unlink it from the plan first." });
+            if (newAmount != t.Amount && t.PaysPlanId is int planId
+                && await db.Transactions.AsNoTracking().FirstOrDefaultAsync(p => p.Id == planId, ct) is { IsPlan: true } planTx)
+            {
+                var others = (await InstalmentPlans.PaymentsAsync(db, [planId], ct)).GetValueOrDefault(planId).Amount - t.Amount;
+                if (others + newAmount > planTx.Amount + (planTx.PlanFee ?? 0) + 0.01m)
+                    return Results.BadRequest(new { message = "That's more than is left to pay on its plan. Unlink it first." });
             }
             if (newAmount != t.Amount && t.RepaysId is int billId
                 && await db.Transactions.AsNoTracking().FirstOrDefaultAsync(b => b.Id == billId, ct) is { MyShare: decimal billShare } bill)
@@ -283,6 +324,56 @@ public static class TransactionEndpoints
                 open.Select(o => new OwedDto(ToDto(o.Bill, o.Repaid), o.Owed, o.Repaid)).ToList()));
         });
 
+        // ---- Buy now, pay later (Atome, SPayLater) ----
+        api.MapPut("/transactions/{id:int}/plan", (int id, PlanSet body, InstalmentPlans plans, BudgetDbContext db, CancellationToken ct) =>
+        {
+            DateOnly? first = null;
+            if (!string.IsNullOrWhiteSpace(body.FirstDue))
+            {
+                if (!DateOnly.TryParse(body.FirstDue, out var f)) return Task.FromResult(Results.BadRequest(new { message = "First payment must be yyyy-MM-dd." }));
+                first = f;
+            }
+            return Plan(db, () => plans.SetAsync(id, body.Provider, body.Instalments, first, body.Fee, ct), ct);
+        });
+
+        // Paid in full after all: it counts in the period it was bought again.
+        api.MapDelete("/transactions/{id:int}/plan", (int id, InstalmentPlans plans, BudgetDbContext db, CancellationToken ct) =>
+            Plan(db, () => plans.ClearAsync(id, ct), ct));
+
+        api.MapGet("/transactions/{id:int}/plan", async (int id, BudgetDbContext db, CancellationToken ct) =>
+        {
+            var t = await db.Transactions.AsNoTracking().Include(x => x.Category).Include(x => x.Account).FirstOrDefaultAsync(x => x.Id == id, ct);
+            if (t is null || !t.IsPlan) return Results.NotFound();
+            return Results.Ok(await PlanDtoAsync(db, t, ct));
+        });
+
+        api.MapPost("/transactions/{id:int}/plan/payments", async (int id, PlanPaymentIn body, InstalmentPlans plans, BudgetDbContext db,
+            Clock clock, CancellationToken ct) =>
+        {
+            if (body.PaymentId is int pid) return await Plan(db, () => plans.LinkAsync(id, pid, ct), ct);
+            if (body.Amount is not decimal amount) return Results.BadRequest(new { message = "Enter how much was paid." });
+            return await Plan(db, () => plans.RecordAsync(id, amount, clock.ParseToUtc(body.Date), body.AccountId, ct), ct);
+        });
+
+        // On a payment: it doesn't pay the plan after all, and is ordinary spending again.
+        api.MapDelete("/transactions/{id:int}/pays-plan", (int id, InstalmentPlans plans, BudgetDbContext db, CancellationToken ct) =>
+            Plan(db, () => plans.UnlinkAsync(id, ct), ct));
+
+        // Plans with money still to pay, soonest due first, and what's due this pay period.
+        api.MapGet("/plans", async (InstalmentPlans plans, BudgetService budgets, BudgetDbContext db, Clock clock, CancellationToken ct) =>
+        {
+            var settings = await budgets.GetSettingsAsync(ct);
+            var (period, _) = await budgets.PeriodForAsync(clock.Today, ct);
+            var open = await plans.OpenAsync(ct);
+            var list = new List<PlanDto>();
+            foreach (var s in open) list.Add(await PlanDtoAsync(db, s.Purchase, ct));
+            var mine = open.Where(s => s.Purchase.Currency == settings.BaseCurrency).ToList();
+            return Results.Ok(new PlanList(
+                mine.Sum(s => s.Left),
+                mine.Sum(s => s.Schedule.Where(i => i.Due >= period.StartDate && i.Due < period.EndDate).Sum(i => i.Owed)),
+                list));
+        });
+
         // ---- Card bills paid from the bank ----
         api.MapGet("/transactions/{id:int}/card-payment", async (int id, BudgetDbContext db, Clock clock, CancellationToken ct) =>
         {
@@ -317,6 +408,8 @@ public static class TransactionEndpoints
             if (t is null) return Results.NotFound();
             if (!await db.Categories.AnyAsync(c => c.Id == body.CategoryId, ct))
                 return Results.BadRequest(new { message = $"Category {body.CategoryId} doesn't exist." });
+            if (t.PaysPlanId is not null && t.CategoryId != body.CategoryId)
+                return Results.BadRequest(new { message = "This pays an instalment, so it's counted on the purchase. Unlink it from the plan first." });
 
             t.CategoryId = body.CategoryId;
             t.CategoryConfirmed = true;
@@ -357,6 +450,8 @@ public static class TransactionEndpoints
                 await budgets.ReverseSalaryAsync(t, ct);
             // A shared bill's repayments stay (the money did come in), as plain income.
             await SharedBills.DetachRepaymentsAsync(db, [t.Id], ct);
+            // A plan's payments stay (the money did leave), back as spending to look at again.
+            await InstalmentPlans.DetachPaymentsAsync(db, [t.Id], ct);
 
             // A move between your own accounts goes with its other side (and any planned-transfer tick).
             await SavingsTransfers.RemovePairAsync(db, t, ct);
@@ -400,6 +495,33 @@ public static class TransactionEndpoints
         {
             return Results.BadRequest(new { message = e.Message });
         }
+    }
+
+    private static async Task<IResult> Plan(BudgetDbContext db, Func<Task<Transaction>> change, CancellationToken ct)
+    {
+        try
+        {
+            var t = await change();
+            await LoadRefsAsync(db, t, ct);
+            return Results.Ok(await ToDtoAsync(db, t, ct));
+        }
+        catch (InstalmentPlanException e)
+        {
+            return Results.BadRequest(new { message = e.Message });
+        }
+    }
+
+    private static async Task<PlanDto> PlanDtoAsync(BudgetDbContext db, Transaction plan, CancellationToken ct)
+    {
+        var payments = await db.Transactions.AsNoTracking().Include(t => t.Category).Include(t => t.Account)
+            .Where(t => t.PaysPlanId == plan.Id).OrderBy(t => t.OccurredAtUtc).ToListAsync(ct);
+        var status = InstalmentPlans.Status(plan, (payments.Count, payments.Sum(p => p.Amount)));
+        if (plan.Category is null) await db.Entry(plan).Reference(x => x.Category).LoadAsync(ct);
+        return new PlanDto(
+            ToDto(plan, plan.MyShare is null ? 0 : (await SharedBills.RepaidAsync(db, [plan.Id], ct)).GetValueOrDefault(plan.Id),
+                (payments.Count, status.PaidAmount)),
+            status.Schedule.Select(i => new InstalmentDto(i.Number, i.Due, i.Owed, i.Counted, i.Number <= status.Paid)).ToList(),
+            status.Paid, status.PaidAmount, status.Left, payments.Select(ToDto).ToList());
     }
 
     private static async Task LoadRefsAsync(BudgetDbContext db, Transaction t, CancellationToken ct)

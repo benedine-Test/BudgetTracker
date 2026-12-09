@@ -424,6 +424,10 @@ public class MoneyAssistant(BudgetDbContext db, BudgetService budgets, AccountSe
                 bucket = t.Category?.Bucket.ToString(),
                 account = t.Account?.Name,
                 t.Notes,
+                // Bought on Atome/SPayLater: the budget counts each payment in the pay period it's due, not this date.
+                instalmentPlan = t.IsPlan
+                    ? $"{t.PlanProvider}: {t.PlanInstalments} monthly payments from {t.PlanFirstDue:yyyy-MM-dd}" + (t.PlanFee is > 0 ? $", fees {t.PlanFee}" : "")
+                    : null,
             }),
         };
     }

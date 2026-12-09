@@ -115,10 +115,13 @@ public class TransactionService(BudgetDbContext db, Categorizer categorizer, Bud
         await LinkByCardAsync(tx, ct);
         db.Transactions.Add(tx);
         await AbsorbPendingFaresAsync(tx, ct);
+        var paysPlan = await new InstalmentPlans(db, clock).AutoLinkAsync(tx, ct);
         await db.SaveChangesAsync(ct);
         await LoadRefsAsync(tx, ct);
 
-        return new IngestResult(tx, false, await BuildMessageAsync(tx, ct));
+        return new IngestResult(tx, false, paysPlan
+            ? $"{Money(tx.Amount, tx.Currency)} instalment paid. The purchase was counted already."
+            : await BuildMessageAsync(tx, ct));
     }
 
     /// <summary>Files a tap under the account its card belongs to (see Account.CardNames). Call before SaveChanges.</summary>

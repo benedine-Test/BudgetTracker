@@ -1,0 +1,374 @@
+@* Buy now, pay later on one entry. On a purchase: put it on an Atome / SPayLater plan, see the payments,
+   record one. On money out: link it as a payment toward a plan, so it isn't counted twice. *@
+@inject Api Api
+@inject Toast Toast
+
+@if (Tx.IsIncome || Tx.Amount <= 0 || Tx.Bucket == "Transfer" && Tx.PaysPlanId is null)
+{
+}
+else if (Tx.PaysPlanId is int planId)
+{
+    <h3 class="group-title">💳 Instalment payment</h3>
+    <p>
+        Pays @(payFor is null ? "an instalment plan" : $"{payFor.PlanProvider} for {payFor.Merchant}").
+        The purchase is counted already, so this isn't counted again.
+    </p>
+    @Error
+    <button type="button" class="btn" disabled="@busy" @onclick="Unlink">Not an instalment payment</button>
+}
+else if (mode == Mode.Set)
+{
+    <h3 class="group-title">💳 Pay later</h3>
+    <form @onsubmit="SavePlan" @onsubmit:preventDefault>
+        <span class="label-text">Paid with</span>
+        <div class="chips wrap" role="group" aria-label="Provider">
+            @foreach (var p in Providers.Keys)
+            {
+                <button type="button" class="chip @(provider == p ? "on" : "")" aria-pressed="@(provider == p ? "true" : "false")"
+                        @onclick="() => PickProvider(p)">@p</button>
+            }
+        </div>
+        <span class="label-text">Number of payments</span>
+        <div class="chips wrap" role="group" aria-label="Number of payments">
+            @foreach (var n in Providers[provider])
+            {
+                <button type="button" class="chip @(count == n ? "on" : "")" aria-pressed="@(count == n ? "true" : "false")"
+                        @onclick="() => count = n">@(n == 1 ? "Next month" : $"{n}×")</button>
+            }
+        </div>
+        <label for="pl-first">First payment</label>
+        <input id="pl-first" type="date" @bind="firstDue" />
+        <label for="pl-fee">Fees or interest, whole plan (@Tx.Currency, optional)</label>
+        <input id="pl-fee" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0" @bind="fee" />
+
+        @if (count > 0)
+        {
+            var preview = Preview();
+            <div class="plan-steps" aria-label="Payments">
+                @foreach (var (due, amt, i) in preview.Select((x, i) => (x.Due, x.Amount, i)))
+                {
+                    <div class="plan-step">
+                        <span class="plan-dot">@(i + 1)</span>
+                        <span class="row-main"><span>@Fmt.Day(due)</span></span>
+                        <span class="num">@Fmt.Money(amt, Tx.Currency)</span>
+                    </div>
+                    @if (i == 3 && preview.Count > 5)
+                    {
+                        <p class="hint">… and @(preview.Count - 4) more, monthly.</p>
+                        break;
+                    }
+                }
+            </div>
+        }
+        <p class="hint">Each payment counts in the pay period it's due, not all on the day you bought it. The purchase comes off its account: your money leaves only as each payment is made.</p>
+        @Error
+        <button type="submit" class="btn primary" disabled="@busy">Save plan</button>
+        <button type="button" class="link" @onclick="() => Show(Mode.None)">Cancel</button>
+    </form>
+}
+else if (Tx.IsPlan)
+{
+    <h3 class="group-title">💳 @Tx.PlanProvider · @Tx.PlanInstalments payments</h3>
+    @if (plan is null)
+    {
+        <Loading />
+    }
+    else
+    {
+        <section class="card soft-sky plan-card">
+            <div class="bucket-head">
+                <span>@plan.Paid of @plan.Schedule.Count paid</span>
+                <span class="num">@(plan.Left > 0 ? $"{Fmt.Money(plan.Left, Tx.Currency)} left" : "Paid off 🎉")</span>
+            </div>
+            <div class="bar" role="img" aria-label="@($"{plan.Paid} of {plan.Schedule.Count} paid")">
+                <span style="width:@Width()"></span>
+            </div>
+            <div class="plan-steps">
+                @foreach (var i in plan.Schedule)
+                {
+                    <div class="plan-step @(i.Paid ? "done" : "")">
+                        <span class="plan-dot">@(i.Paid ? "✓" : i.Number.ToString())</span>
+                        <span class="row-main">
+                            <span>@Fmt.Day(i.Due)</span>
+                            @if (!i.Paid && i.Due < Today)
+                            {
+                                <span class="tag warn">Not seen yet</span>
+                            }
+                        </span>
+                        <span class="num">@Fmt.Money(i.Owed, Tx.Currency)</span>
+                    </div>
+                }
+            </div>
+            @if (Tx.PlanFee is > 0)
+            {
+                <p class="hint">Includes @Fmt.Money(Tx.PlanFee.Value, Tx.Currency) in fees.</p>
+            }
+        </section>
+
+        @if (mode == Mode.Pay)
+        {
+            <form @onsubmit="SavePayment" @onsubmit:preventDefault>
+                <label for="pp-amount">Amount paid (@Tx.Currency)</label>
+                <input id="pp-amount" type="number" inputmode="decimal" step="0.01" min="0" @bind="payAmount" />
+                @if (Accounts.Count > 0)
+                {
+                    <label for="pp-acc">Paid from</label>
+                    <select id="pp-acc" @bind="payAccountId">
+                        <option value="0">Not sure</option>
+                        @foreach (var a in Accounts)
+                        {
+                            <option value="@a.Id">@a.Name</option>
+                        }
+                    </select>
+                }
+                <label for="pp-when">When</label>
+                <input id="pp-when" type="datetime-local" @bind="payWhen" @bind:format="yyyy-MM-ddTHH:mm" />
+                <p class="hint">Already in the app, e.g. an ATOME charge on your card statement? Open that entry instead and link it, so it isn't counted twice.</p>
+                @Error
+                <button type="submit" class="btn primary" disabled="@busy">Record it</button>
+                <button type="button" class="link" @onclick="() => Show(Mode.None)">Cancel</button>
+            </form>
+        }
+        else
+        {
+            <div class="chips wrap">
+                @if (plan.Left > 0)
+                {
+                    <button type="button" class="chip" disabled="@busy" @onclick="StartPay">I paid one</button>
+                }
+                <button type="button" class="chip" disabled="@busy" @onclick="StartSet">Change plan</button>
+                @if (plan.Payments.Count == 0)
+                {
+                    <button type="button" class="chip" disabled="@busy" @onclick="Clear">Paid in full after all</button>
+                }
+            </div>
+            @Error
+        }
+    }
+}
+else if (open is null)
+{
+    @if (Looks is not null)
+    {
+        <h3 class="group-title">💳 Paying @Looks?</h3>
+        <p class="hint">This looks like a @Looks payment. Link it to what you bought, so it isn't counted twice.</p>
+        <button type="button" class="btn" disabled="@busy" @onclick="FindPlans">Pick the plan it pays</button>
+    }
+    <button type="button" class="btn" disabled="@busy" @onclick="StartSet">Bought on Atome or SPayLater</button>
+    @if (Looks is null)
+    {
+        <button type="button" class="link" disabled="@busy" @onclick="FindPlans">Is this an instalment payment?</button>
+    }
+    @Error
+}
+else if (open.Count == 0)
+{
+    <p class="hint">No plans with money left to pay. Open what you bought under Spending, tap "Bought on Atome or SPayLater", then link this.</p>
+    <button type="button" class="link" @onclick="() => open = null">Back</button>
+}
+else
+{
+    <h3 class="group-title">Which plan does it pay?</h3>
+    <div class="card rows">
+        @foreach (var p in open)
+        {
+            var next = p.Schedule.FirstOrDefault(i => !i.Paid);
+            <button type="button" class="row tx" disabled="@busy" @onclick="() => Link(p)">
+                <span class="row-main">
+                    <span class="tx-name">@p.Purchase.Merchant</span>
+                    <span class="muted">@p.Purchase.PlanProvider · @p.Paid of @p.Schedule.Count paid@(next is null ? "" : $" · next {Fmt.Day(next.Due)}")</span>
+                </span>
+                <span class="row-end">
+                    <span class="num">@Fmt.Money(next?.Owed ?? p.Left, p.Purchase.Currency)</span>
+                    @if (next is not null && next.Owed == Tx.Amount)
+                    {
+                        <span class="tag">Matches</span>
+                    }
+                </span>
+            </button>
+        }
+    </div>
+    <button type="button" class="link" @onclick="() => open = null">Back</button>
+    @Error
+}
+
+@code {
+    private enum Mode { None, Set, Pay }
+
+    /// <summary>Same as the server's list (InstalmentPlans.Providers).</summary>
+    private static readonly Dictionary<string, int[]> Providers = new()
+    {
+        ["Atome"] = [3, 6, 12],
+        ["SPayLater"] = [1, 3, 6, 12],
+        ["Other"] = [2, 3, 4, 6, 12, 24],
+    };
+
+    [Parameter, EditorRequired] public TransactionDto Tx { get; set; } = default!;
+    [Parameter] public List<AccountDto> Accounts { get; set; } = [];
+    /// <summary>The entry changed; the list behind should reload.</summary>
+    [Parameter] public EventCallback<TransactionDto> OnChanged { get; set; }
+
+    private Mode mode;
+    private bool busy;
+    private string? error;
+    private string provider = "Atome";
+    private int count = 3;
+    private DateOnly firstDue;
+    private decimal? fee;
+    private PlanDto? plan;
+    private List<PlanDto>? open;
+    private TransactionDto? payFor;
+    private decimal? payAmount;
+    private int payAccountId;
+    private DateTime payWhen;
+    private int shownFor;
+
+    private DateOnly Today => DateOnly.FromDateTime(DateTime.Now);
+    private DateOnly Bought => DateOnly.FromDateTime(Tx.OccurredAt.DateTime);
+
+    /// <summary>The provider an entry's wording names, so its payments can be offered for linking.</summary>
+    private string? Looks
+    {
+        get
+        {
+            var m = Tx.Merchant.ToUpperInvariant();
+            if (m.Contains("ATOME")) return "Atome";
+            if (m.Contains("SPAYLATER") || m.Contains("SPAY LATER") || m.Contains("PAYLATER") && m.Contains("SHOPEE")) return "SPayLater";
+            return null;
+        }
+    }
+
+    private RenderFragment? Error => error is null ? null : @<p class="field-error" role="alert">@error</p>;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (shownFor == Tx.Id) return;
+        shownFor = Tx.Id;
+        mode = Mode.None;
+        error = null;
+        plan = null;
+        open = null;
+        payFor = null;
+        if (Tx.IsPlan)
+        {
+            try { plan = await Api.Plan(Tx.Id); }
+            catch (ApiException e) { error = e.Message; }
+        }
+        else if (Tx.PaysPlanId is int id)
+        {
+            try { payFor = await Api.Transaction(id); }
+            catch (ApiException) { /* shown as "an instalment plan" */ }
+        }
+    }
+
+    private void Show(Mode m)
+    {
+        mode = m;
+        error = null;
+    }
+
+    private void StartSet()
+    {
+        provider = Tx.PlanProvider ?? "Atome";
+        count = Tx.PlanInstalments ?? Providers[provider][0];
+        firstDue = Tx.PlanFirstDue ?? DefaultFirst(provider);
+        fee = Tx.PlanFee;
+        Show(Mode.Set);
+    }
+
+    private void PickProvider(string p)
+    {
+        // Move the date with the provider unless it was changed by hand.
+        if (firstDue == DefaultFirst(provider)) firstDue = DefaultFirst(p);
+        provider = p;
+        if (!Providers[p].Contains(count)) count = Providers[p][0];
+    }
+
+    /// <summary>Atome takes the first payment at checkout; SPayLater and others bill a month later.</summary>
+    private DateOnly DefaultFirst(string p) => p == "Atome" ? Bought : Bought.AddMonths(1);
+
+    private List<(DateOnly Due, decimal Amount)> Preview()
+    {
+        var total = Tx.Amount + (fee ?? 0);
+        var each = Math.Floor(total / count * 100m) / 100m;
+        return Enumerable.Range(0, count)
+            .Select(i => (firstDue.AddMonths(i), i == count - 1 ? total - each * (count - 1) : each))
+            .ToList();
+    }
+
+    private string Width() => plan is null || plan.Schedule.Count == 0
+        ? "0%"
+        : $"{Math.Round(100m * plan.Paid / plan.Schedule.Count, 1).ToString(System.Globalization.CultureInfo.InvariantCulture)}%";
+
+    private Task SavePlan()
+    {
+        if (fee is < 0) { error = "Fees can't be below zero."; return Task.CompletedTask; }
+        if (firstDue < Bought) { error = "The first payment can't be before the purchase."; return Task.CompletedTask; }
+        return Run(() => Api.SetPlan(Tx.Id, provider, count, firstDue.ToString("yyyy-MM-dd"), fee),
+            $"Saved. {Fmt.Money(Preview()[0].Amount, Tx.Currency)} counts in each pay period a payment is due.");
+    }
+
+    private Task Clear() => Run(() => Api.ClearPlan(Tx.Id), "Counted in full on the day you bought it.");
+
+    private void StartPay()
+    {
+        payAmount = plan?.Schedule.FirstOrDefault(i => !i.Paid)?.Owed;
+        payAccountId = 0;
+        var now = DateTime.Now;
+        payWhen = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0);
+        Show(Mode.Pay);
+    }
+
+    private Task SavePayment()
+    {
+        if (payAmount is not > 0) { error = "Enter an amount above zero."; return Task.CompletedTask; }
+        // Send the phone's own offset so the time is right even when travelling.
+        var when = new DateTimeOffset(DateTime.SpecifyKind(payWhen, DateTimeKind.Unspecified), TimeZoneInfo.Local.GetUtcOffset(payWhen));
+        return Run(async () =>
+        {
+            await Api.RecordPlanPayment(Tx.Id, payAmount.Value,
+                when.ToString("yyyy-MM-ddTHH:mm:sszzz", System.Globalization.CultureInfo.InvariantCulture),
+                payAccountId == 0 ? null : payAccountId);
+            return await Api.Transaction(Tx.Id);
+        }, "Payment recorded.");
+    }
+
+    private async Task FindPlans()
+    {
+        busy = true;
+        error = null;
+        try { open = (await Api.Plans()).Plans; }
+        catch (ApiException e) { error = e.Message; }
+        finally { busy = false; }
+    }
+
+    private Task Link(PlanDto p) => Run(() => Api.LinkPlanPayment(p.Purchase.Id, Tx.Id), $"Linked to {p.Purchase.Merchant}.");
+
+    private Task Unlink() => Run(async () =>
+    {
+        await Api.UnlinkPlanPayment(Tx.Id);
+        return await Api.Transaction(Tx.Id);
+    }, "Counted as spending again. Pick a category for it.");
+
+    private async Task Run(Func<Task<TransactionDto>> change, string done)
+    {
+        if (busy) return;
+        busy = true;
+        error = null;
+        try
+        {
+            var updated = await change();
+            Toast.Show(done);
+            shownFor = 0; // show the updated entry fresh
+            await OnChanged.InvokeAsync(updated);
+        }
+        catch (ApiException e)
+        {
+            error = e.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

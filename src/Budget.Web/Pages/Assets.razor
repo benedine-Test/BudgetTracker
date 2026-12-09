@@ -34,9 +34,10 @@ else
     <section class="card hero">
         <span class="label">What you own</span>
         <span class="big">@Fmt.Money(total)</span>
-        @if (acc.OwedOnCards != 0)
+        @if (acc.OwedOnCards != 0 || acc.OwedOnPlans > 0)
         {
-            <span class="sub">@Fmt.Money(acc.OwedOnCards) owed on cards · @Fmt.Money(total - acc.OwedOnCards) net worth</span>
+            var owing = acc.OwedOnCards + acc.OwedOnPlans;
+            <span class="sub">@Fmt.Money(owing) owed@(acc.OwedOnPlans > 0 ? " on cards and pay-later plans" : " on cards") · @Fmt.Money(total - owing) net worth</span>
         }
         @if (refreshing)
         {

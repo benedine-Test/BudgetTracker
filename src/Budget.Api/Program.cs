@@ -23,6 +23,7 @@ builder.Services.AddScoped<BudgetService>();
 builder.Services.AddScoped<TransactionService>();
 builder.Services.AddScoped<AccountService>();
 builder.Services.AddScoped<SharedBills>();
+builder.Services.AddScoped<InstalmentPlans>();
 builder.Services.AddScoped<Subscriptions>();
 builder.Services.AddScoped<PriceRefresher>();
 builder.Services.AddScoped<GoalService>();

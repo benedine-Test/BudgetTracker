@@ -42,6 +42,10 @@ public class BudgetDbContext(DbContextOptions<BudgetDbContext> options) : DbCont
             e.HasIndex(t => t.RepaysId);
             e.HasIndex(t => t.PairId);
             e.Ignore(t => t.CountedAmount);
+            e.Ignore(t => t.IsPlan);
+            e.Property(t => t.PlanProvider).HasMaxLength(30);
+            e.Property(t => t.PlanFee).HasPrecision(18, 2);
+            e.HasIndex(t => t.PaysPlanId);
         });
 
         b.Entity<Account>(e =>

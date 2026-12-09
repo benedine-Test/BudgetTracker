@@ -513,3 +513,18 @@ table.proj td.even { background: color-mix(in srgb, var(--savings) 16%, transpar
 .tax-sub:first-of-type { margin-top: 4px; }
 .tax-disclaimer { margin: 6px 12px 10px; }
 .soft-link.soft-lilac { background: color-mix(in srgb, var(--locked) 10%, var(--surface)); }
+
+/* ---- Buy now, pay later (Atome, SPayLater) ---- */
+.soft-sky .bar > span { background: var(--sky); }
+.soft-link.soft-sky { background: color-mix(in srgb, var(--sky) 9%, var(--surface)); }
+.label-text { display: block; margin: 14px 0 6px; font-weight: 600; font-size: .9rem; }
+.plan-card { margin: 8px 0 12px; }
+.plan-steps { display: flex; flex-direction: column; gap: 6px; margin: 12px 0 4px; }
+.plan-step { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px;
+    background: color-mix(in srgb, var(--surface) 70%, transparent); }
+.plan-step .row-main { flex: 1; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 6px; text-align: left; }
+.plan-dot { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center;
+    font-size: .8rem; font-weight: 700; color: var(--sky); background: color-mix(in srgb, var(--sky) 16%, transparent); }
+.plan-step.done { opacity: .7; }
+.plan-step.done .plan-dot { color: var(--surface); background: var(--sky); }
+.soft-sky-tag { background: color-mix(in srgb, var(--sky) 18%, transparent); color: var(--sky); }

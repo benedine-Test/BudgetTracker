@@ -44,7 +44,7 @@ public class GoalService(BudgetDbContext db, BudgetService budgets, Clock clock)
         // The last few finished pay periods, to show whether the goal would have been kept.
         var finished = (await db.BudgetPeriods.AsNoTracking().ToListAsync(ct))
             .Where(p => p.EndDate <= current.StartDate).OrderByDescending(p => p.StartDate).Take(RecentPeriods).ToList();
-        var past = new List<(BudgetPeriod Period, List<Transaction> Spends)>();
+        var past = new List<(BudgetPeriod Period, List<CountedSpend> Spends)>();
         foreach (var p in finished) past.Add((p, await SpendsAsync(p.StartDate, p.EndDate, ct)));
 
         return goals.Select(g =>
@@ -142,19 +142,13 @@ public class GoalService(BudgetDbContext db, BudgetService budgets, Clock clock)
     private static (string Status, string Note) SaveStatus(decimal target, decimal saved, string ccy) =>
         saved >= target ? ("met", "Done for this pay period") : ("ok", $"{Money(target - saved, ccy)} to go");
 
-    private static decimal Total(Goal g, List<Transaction> spends) => spends.Where(t => g.CategoryId is int id
+    private static decimal Total(Goal g, List<CountedSpend> spends) => spends.Where(t => g.CategoryId is int id
         ? t.CategoryId == id
-        : t.Category?.Bucket == g.Bucket).Sum(t => t.CountedAmount);
+        : t.Category?.Bucket == g.Bucket).Sum(t => t.Amount);
 
-    /// <summary>Spending in a pay period, counted the same way as the budget (no transfers or income).</summary>
-    private async Task<List<Transaction>> SpendsAsync(DateOnly start, DateOnly endExclusive, CancellationToken ct)
-    {
-        var from = clock.LocalDateStartToUtc(start);
-        var to = clock.LocalDateStartToUtc(endExclusive);
-        return (await db.Transactions.AsNoTracking().Include(t => t.Category)
-                .Where(t => t.OccurredAtUtc >= from && t.OccurredAtUtc < to && !t.IsIncome).ToListAsync(ct))
-            .Where(t => t.Category?.Bucket is not (Bucket.Transfer or Bucket.Income)).ToList();
-    }
+    /// <summary>Spending in a pay period, counted the same way as the budget (no transfers or income; plans by instalment).</summary>
+    private Task<List<CountedSpend>> SpendsAsync(DateOnly start, DateOnly endExclusive, CancellationToken ct) =>
+        new InstalmentPlans(db, clock).CountedAsync(start, endExclusive, ct);
 
     private static string Money(decimal amount, string ccy) => TransactionService.Money(amount, ccy);
 

@@ -20,9 +20,10 @@ public record CardStatement(
     DateOnly LastCycleStart, DateOnly LastClosedOn, decimal LastCharged);
 
 /// <param name="OwedToYou">What friends still owe you on bills you paid for them (not part of Net).</param>
+/// <param name="OwedOnPlans">Still to pay on instalment plans (Atome, SPayLater). Net is after it, as after cards.</param>
 public record AccountsSummary(
     decimal InAccounts, decimal OwedOnCards, decimal Net, string Currency,
-    int UnassignedSinceOldest, IReadOnlyList<AccountView> Accounts, decimal OwedToYou = 0);
+    int UnassignedSinceOldest, IReadOnlyList<AccountView> Accounts, decimal OwedToYou = 0, decimal OwedOnPlans = 0);
 
 public record ImportPreviewRow(
     int Index, DateOnly Date, string Description, decimal Amount, bool IsCredit, decimal? Balance,
@@ -65,7 +66,7 @@ public class AccountService(BudgetDbContext db, Categorizer categorizer, BudgetS
         var oldestAnchor = accounts.Where(a => !a.IsArchived).Select(a => (DateTime?)a.BalanceAsOfUtc).Min();
         // Amount is checked after loading: SQLite can't compare decimals in SQL. (Pending S$0 taps don't count.)
         var unassigned = oldestAnchor is null ? 0 : (await db.Transactions
-            .Where(t => t.AccountId == null && t.OccurredAtUtc >= oldestAnchor)
+            .Where(t => t.AccountId == null && t.PlanProvider == null && t.OccurredAtUtc >= oldestAnchor)
             .Select(t => t.Amount).ToListAsync(ct)).Count(amt => amt != 0);
 
         var pockets = await db.PocketTerms.AsNoTracking().ToDictionaryAsync(p => p.AccountId, ct);
@@ -82,7 +83,9 @@ public class AccountService(BudgetDbContext db, Categorizer categorizer, BudgetS
         var inAccounts = active.Where(v => v.Kind != nameof(AccountKind.CreditCard)).Sum(v => v.Balance);
         var owed = -active.Where(v => v.Kind == nameof(AccountKind.CreditCard)).Sum(v => v.Balance);
         var owedToYou = await new SharedBills(db).TotalOwedAsync(settings.BaseCurrency, ct);
-        return new AccountsSummary(inAccounts, owed, inAccounts - owed, settings.BaseCurrency, unassigned, views, owedToYou);
+        // Still to pay on Atome/SPayLater plans: a debt like a card balance, so it comes off Net too.
+        var onPlans = await new InstalmentPlans(db, clock).TotalLeftAsync(settings.BaseCurrency, ct);
+        return new AccountsSummary(inAccounts, owed, inAccounts - owed - onPlans, settings.BaseCurrency, unassigned, views, owedToYou, onPlans);
     }
 
     public async Task<decimal> BalanceAsync(Account a, CancellationToken ct = default)
@@ -352,6 +355,7 @@ public class AccountService(BudgetDbContext db, Categorizer categorizer, BudgetS
             };
             db.Transactions.Add(tx);
             await transactions.AbsorbPendingFaresAsync(tx, ct);
+            await new InstalmentPlans(db, clock).AutoLinkAsync(tx, ct);
             // A card bill paid from this bank account: log it on the card too, so what's owed drops now
             // rather than when the card's next statement is imported (which then matches this entry).
             if (partner is null && !r.IsCredit && cards.Count > 0 && StatementMatcher.LooksLikeCardPayment(description)
@@ -436,6 +440,7 @@ public class AccountService(BudgetDbContext db, Categorizer categorizer, BudgetS
         foreach (var t in added.Where(t => t.IsIncome && t.Category?.Name == "Salary"))
             await budgets.ReverseSalaryAsync(t, ct);
         await SharedBills.DetachRepaymentsAsync(db, added.Select(t => t.Id).ToList(), ct);
+        await InstalmentPlans.DetachPaymentsAsync(db, added.Select(t => t.Id).ToList(), ct);
         db.Transactions.RemoveRange(added);
 
         var ids = (batch.LinkedIds ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries).Select(int.Parse).ToList();

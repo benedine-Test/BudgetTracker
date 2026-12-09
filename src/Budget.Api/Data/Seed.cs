@@ -15,6 +15,8 @@ public static class Seed
     public const string SafetyFundCategory = "Safety Fund";
     /// <summary>Money put into any other savings pocket (Travel) from a pay period.</summary>
     public const string SavingsGoalsCategory = "Savings Goals";
+    /// <summary>A payment toward an instalment plan (see InstalmentPlans). Never counted as spend.</summary>
+    public const string InstalmentPayment = "Instalment Payment";
 
     private static readonly (string Name, Bucket Bucket)[] Categories =
     [
@@ -48,6 +50,7 @@ public static class Seed
         ("Refund", Bucket.Income),
         ("Paid Back", Bucket.Income), // a friend repaying their part of a bill you paid
         ("Transfer", Bucket.Transfer),
+        (InstalmentPayment, Bucket.Transfer), // paying Atome/SPayLater: the purchase itself is what counts
     ];
 
     // Upper-case "contains" patterns for common Singapore merchants.
@@ -141,7 +144,11 @@ public static class Seed
             // Added after the first release, so databases seeded before it don't have it yet.
             if (!await db.Categories.AnyAsync(c => c.Name == SharedBills.RepaymentCategory))
                 db.Categories.Add(new Category { Name = SharedBills.RepaymentCategory, Bucket = Bucket.Income });
-            foreach (var (name, bucket) in new[] { (SafetyFundCategory, Bucket.Savings), (SavingsGoalsCategory, Bucket.Savings) })
+            foreach (var (name, bucket) in new[]
+                     {
+                         (SafetyFundCategory, Bucket.Savings), (SavingsGoalsCategory, Bucket.Savings),
+                         (InstalmentPayment, Bucket.Transfer)
+                     })
                 if (!await db.Categories.AnyAsync(c => c.Name == name))
                     db.Categories.Add(new Category { Name = name, Bucket = bucket });
 

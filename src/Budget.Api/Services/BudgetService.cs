@@ -158,24 +158,17 @@ public class BudgetService(BudgetDbContext db, Clock clock)
     public async Task<BudgetSummary> SummaryAsync(DateOnly date, CancellationToken ct = default)
     {
         var (period, recorded) = await PeriodForAsync(date, ct);
-        var fromUtc = clock.LocalDateStartToUtc(period.StartDate);
-        var toUtc = clock.LocalDateStartToUtc(period.EndDate);
-
-        var txs = await db.Transactions.AsNoTracking()
-            .Include(t => t.Category)
-            .Where(t => t.OccurredAtUtc >= fromUtc && t.OccurredAtUtc < toUtc && !t.IsIncome)
-            .ToListAsync(ct);
-
-        var spends = txs.Where(t => t.Category?.Bucket is not (Bucket.Transfer or Bucket.Income)).ToList();
         // A bill paid for others counts only your share, here in the period you paid it,
-        // however much later they pay you back.
+        // however much later they pay you back. A plan (Atome, SPayLater) counts each instalment
+        // in the period it's due.
+        var spends = await new InstalmentPlans(db, clock).CountedAsync(period.StartDate, period.EndDate, ct);
 
         var today = clock.Today;
         var daysLeft = Math.Max(0, period.EndDate.DayNumber - Math.Max(today.DayNumber, period.StartDate.DayNumber));
 
         BucketStatus Status(Bucket bucket, decimal budget)
         {
-            var spent = spends.Where(t => t.Category?.Bucket == bucket).Sum(t => t.CountedAmount);
+            var spent = spends.Where(t => t.Category?.Bucket == bucket).Sum(t => t.Amount);
             var remaining = budget - spent;
             var pct = budget == 0 ? (spent > 0 ? 100 : 0) : Math.Round(spent / budget * 100, 1);
             // For savings, "over" is good news — you saved more than planned.
@@ -194,7 +187,7 @@ public class BudgetService(BudgetDbContext db, Clock clock)
         };
 
         var uncategorised = spends.Where(t => t.CategoryId is null).ToList();
-        var totalSpent = spends.Sum(t => t.CountedAmount);
+        var totalSpent = spends.Sum(t => t.Amount);
 
         var top = spends
             .GroupBy(t => t.CategoryId)
@@ -202,7 +195,7 @@ public class BudgetService(BudgetDbContext db, Clock clock)
                 g.Key,
                 g.First().Category?.Name ?? "Uncategorised",
                 g.First().Category?.Bucket.ToString() ?? "Unassigned",
-                g.Sum(t => t.CountedAmount),
+                g.Sum(t => t.Amount),
                 g.Count()))
             .OrderByDescending(c => c.Total)
             .Take(8)
@@ -210,7 +203,7 @@ public class BudgetService(BudgetDbContext db, Clock clock)
 
         return new BudgetSummary(
             period.StartDate, period.EndDate, daysLeft, recorded, period.TakeHomeIncome,
-            buckets, uncategorised.Sum(t => t.CountedAmount), uncategorised.Count,
+            buckets, uncategorised.Sum(t => t.Amount), uncategorised.Count,
             totalSpent, period.TakeHomeIncome - totalSpent, top);
     }
 }

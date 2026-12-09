@@ -130,6 +130,21 @@ else
         </section>
     }
 
+    @if (IsCurrent && payLater is not null && payLater.Plans.Count > 0)
+    {
+        var due = payLater.Plans.SelectMany(p => p.Schedule.Where(i => !i.Paid).Select(i => (p, i))).MinBy(x => x.i.Due);
+        <a class="card banner soft-link soft-sky" href="transactions?filter=plans">
+            <span>
+                <strong>💳 Pay later · @Fmt.Money(payLater.Left) still to pay</strong>
+                <span class="muted">
+                    @(due.p is null ? "" : $"Next {Fmt.Money(due.i.Owed)} for {due.p.Purchase.Merchant}, {Fmt.Day(due.i.Due)}")
+                </span>
+                <span class="muted small">@Fmt.Money(payLater.DueThisPeriod) counted in this pay period's budget</span>
+            </span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5.4 6.6 6.6L9 18.6l1.4 1.4 8-8-8-8z" /></svg>
+        </a>
+    }
+
     @if (s.UncategorisedCount > 0)
     {
         <a class="card banner" href="@TxLink("sort")">
@@ -293,6 +308,7 @@ else
     private List<BudgetSummary> history = [];
     private List<CardStatementDto> statements = [];
     private SubscriptionsDto? subs;
+    private PlanList? payLater;
     private List<GoalProgress>? goals;
     private List<ReminderDto> reminders = [];
     private PlannedPeriodDto? plan;
@@ -334,6 +350,8 @@ else
         }
         try { statements = await Api.CardStatements(); }
         catch (ApiException) { statements = []; /* the budget works without it */ }
+        try { payLater = await Api.Plans(); }
+        catch (ApiException) { payLater = null; }
         try { subs = await Api.Subscriptions(); }
         catch (ApiException) { subs = null; }
         try { goals = await Api.Goals(); }

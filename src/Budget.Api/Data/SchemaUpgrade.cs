@@ -181,6 +181,28 @@ public static class SchemaUpgrade
                     : "CREATE INDEX \"IX_Transactions_RepaysId\" ON \"Transactions\" (\"RepaysId\");", ct);
             }
 
+            // ---- Instalment plans (Atome, SPayLater) and the payments toward them ----
+            if (!await ColumnExistsAsync(conn, "Transactions", "PaysPlanId", sqlServer, ct))
+            {
+                foreach (var (column, sqlServerType, sqliteType) in new[]
+                {
+                    ("PlanProvider", "nvarchar(30) NULL", "TEXT NULL"),
+                    ("PlanInstalments", "int NULL", "INTEGER NULL"),
+                    ("PlanFirstDue", "date NULL", "TEXT NULL"),
+                    ("PlanFee", "decimal(18,2) NULL", "TEXT NULL"),
+                    ("PaysPlanId", "int NULL", "INTEGER NULL"),
+                })
+                {
+                    if (await ColumnExistsAsync(conn, "Transactions", column, sqlServer, ct)) continue;
+                    await db.Database.ExecuteSqlRawAsync(sqlServer
+                        ? $"ALTER TABLE [Transactions] ADD [{column}] {sqlServerType};"
+                        : $"ALTER TABLE \"Transactions\" ADD COLUMN \"{column}\" {sqliteType};", ct);
+                }
+                await db.Database.ExecuteSqlRawAsync(sqlServer
+                    ? "CREATE INDEX [IX_Transactions_PaysPlanId] ON [Transactions] ([PaysPlanId]);"
+                    : "CREATE INDEX \"IX_Transactions_PaysPlanId\" ON \"Transactions\" (\"PaysPlanId\");", ct);
+            }
+
             // ---- Automatic prices and regular contributions on holdings ----
             if (await TableExistsAsync(conn, "Holdings", sqlServer, ct)
                 && !await ColumnExistsAsync(conn, "Holdings", "AutoPrice", sqlServer, ct))

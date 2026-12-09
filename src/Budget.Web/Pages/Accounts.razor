@@ -33,9 +33,9 @@ else
     <section class="card hero">
         <span class="label">In your accounts</span>
         <span class="big">@Fmt.Money(s.InAccounts)</span>
-        @if (s.OwedOnCards != 0)
+        @if (s.OwedOnCards != 0 || s.OwedOnPlans > 0)
         {
-            <span class="sub">@Fmt.Money(s.OwedOnCards) owed on cards · @Fmt.Money(s.Net) after paying them</span>
+            <span class="sub">@Owing(s) · @Fmt.Money(s.Net) after paying @(s.OwedOnCards != 0 && s.OwedOnPlans > 0 ? "both" : "it")</span>
         }
         <span class="sub"><a class="link" style="margin-left:0" href="assets">Total assets with investments ›</a></span>
         <span class="sub"><a class="link" style="margin-left:0" href="savings">Safety Fund and savings pockets ›</a></span>
@@ -48,6 +48,17 @@ else
                 <strong>@s.UnassignedSinceOldest @(s.UnassignedSinceOldest == 1 ? "entry isn't" : "entries aren't") filed under an account</strong>
                 <span class="muted">Balances can't include @(s.UnassignedSinceOldest == 1 ? "it" : "them") until you pick one. Add card names to an account to file taps automatically.</span>
             </span>
+        </a>
+    }
+
+    @if (s.OwedOnPlans > 0)
+    {
+        <a class="card banner soft-link soft-sky" href="transactions?filter=plans">
+            <span>
+                <strong>💳 @Fmt.Money(s.OwedOnPlans) still to pay on Atome / SPayLater</strong>
+                <span class="muted">Owed like a card balance, so it's taken off the total after cards.</span>
+            </span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5.4 6.6 6.6L9 18.6l1.4 1.4 8-8-8-8z" /></svg>
         </a>
     }
 
@@ -677,4 +688,10 @@ else
             busy = false;
         }
     }
+
+    private static string Owing(AccountsSummary s) => string.Join(" + ", new[]
+    {
+        s.OwedOnCards != 0 ? $"{Fmt.Money(s.OwedOnCards)} owed on cards" : null,
+        s.OwedOnPlans > 0 ? $"{Fmt.Money(s.OwedOnPlans)} on pay-later plans" : null,
+    }.Where(x => x is not null));
 }

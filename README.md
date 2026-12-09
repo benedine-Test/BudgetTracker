@@ -22,7 +22,7 @@ Run the tests with `dotnet test` from the repo root.
 A Blazor WebAssembly app served by the same site as the API, so **publishing `Budget.Api` deploys both**.
 
 - **Budget** — what's left from this pay, the three buckets with progress and a daily allowance, where the money went, and earlier pay periods, plus **Add by hand** buttons for spending and income.
-- **Spending** — every entry by day, search, filters, tap to categorise (and remember the shop), add by hand, delete.
+- **Spending** — every entry by day, search, filters, tap to categorise (and remember the shop), add by hand, delete. Mark a purchase as bought on Atome or SPayLater (see *Pay later* below).
 - **Accounts** — every bank account and card with its balance now, the total in the bank, and what's owed on cards. Import a statement to add anything the app missed.
 - **Invest** — total value, gain/loss, mix by type, holdings. Share, ETF and crypto prices and exchange rates update each time the screen opens. CPF and cash are entered as a single balance, and a salary recorded from base pay adds its CPF (yours and your employer's) to the CPF balance until you type in a new figure; an insurance plan (ILP) as what you've paid in and what it's worth. Regular payments from the bank (a monthly GIRO premium, a savings plan) are counted as they come in.
 - **Subscriptions** (linked from Budget) — regular charges found in your spending, with what they cost a month and a year, when each is next due, price changes, and ones that look cancelled. See *Subscriptions* below.
@@ -68,6 +68,16 @@ An estimate of the tax on a calendar year's income (2026 income = YA2027, filed 
 - Not covered: non-residents, self-employment, rental expense rules, spouse/child reliefs (type them under *Other reliefs*).
 - The Ask tab can look the estimate up too ("how can I lower my tax?").
 - Endpoints: `GET /api/tax?year=2026`, `PUT /api/tax/{year}`.
+
+## Pay later (Atome, SPayLater)
+
+Open a purchase under **Spending** and tap **Bought on Atome or SPayLater**. Pick the provider, the number of payments, the first payment date (Atome: the day you buy; SPayLater and others: a month later) and any fees.
+
+- **Budget:** each payment counts in the pay period it's due, in the purchase's category, not the whole price on the day you bought it. Fees are spread over the payments. On a bill paid for others too, only your share counts.
+- **Payments:** an `ATOME…` or `SPAYLATER…` charge from a card alert, Apple Pay, Android or a statement is linked to the plan it fits on its own (the one whose next payment is that amount, or the only open plan), filed as *Instalment Payment* and not counted again. If it could be more than one plan, open the charge and pick. No charge in the app? Tap **I paid one** on the plan.
+- **Accounts:** the purchase itself sits on no account (your money leaves only as each payment is made). What's left to pay is shown on Accounts and Home and taken off the total, like a card balance.
+- Not covered: a bank card's own instalment plan (the full price is already on the card balance), or late fees (type them in under *Fees* by changing the plan).
+- Endpoints: `PUT/GET/DELETE /api/transactions/{id}/plan`, `POST /api/transactions/{id}/plan/payments`, `DELETE /api/transactions/{id}/pays-plan`, `GET /api/plans`, `GET /api/transactions?plans=true`.
 
 ## How the pieces fit
 

@@ -81,6 +81,14 @@ else
                             {
                                 <span class="muted">@t.Category@(t.MyShare is { } share ? $" · your share {Fmt.Money(share, t.Currency)}" : "")</span>
                             }
+                            @if (t.IsPlan)
+                            {
+                                <span class="tag soft-sky-tag">@t.PlanProvider · @(t.PlanLeft > 0 ? $"{t.PlanPaid} of {t.PlanInstalments} paid" : "paid off")</span>
+                            }
+                            else if (t.PaysPlanId is not null)
+                            {
+                                <span class="tag soft-sky-tag">Instalment payment</span>
+                            }
                             @if (t.Owed > 0)
                             {
                                 <span class="tag warn">@Fmt.Money(t.Owed.Value, t.Currency) owed@(t.SharedWith is { } who ? $" by {who}" : "")</span>
@@ -128,7 +136,7 @@ else
             <p class="muted">@selected.Notes</p>
         }
 
-        @if (!selected.IsIncome)
+        @if (!selected.IsIncome && selected.PaysPlanId is null)
         {
             <label class="check">
                 <input type="checkbox" @bind="learn" />
@@ -150,6 +158,7 @@ else
 
         <CardPayment Tx="selected" Accounts="accounts" OnChanged="SharedChanged" />
         <SharedBill Tx="selected" Accounts="accounts" OnChanged="SharedChanged" />
+        <InstalmentPlan Tx="selected" Accounts="accounts" OnChanged="SharedChanged" />
 
         <h3 class="group-title">Fix this entry</h3>
         <form @onsubmit="SaveEdit" @onsubmit:preventDefault>
@@ -185,7 +194,7 @@ else
     private static readonly (string Value, string Label)[] Filters =
     [
         ("all", "All"), ("sort", "To sort"), ("needs", "Needs"), ("wants", "Wants"),
-        ("savings", "Savings"), ("income", "Income"), ("shared", "Shared")
+        ("savings", "Savings"), ("income", "Income"), ("shared", "Shared"), ("plans", "Pay later")
     ];
 
     [SupplyParameterFromQuery] public string? Filter { get; set; }
@@ -223,12 +232,14 @@ else
     private string RangeLabel => Fmt.Range(DateOnly.Parse(From!), DateOnly.Parse(To!).AddDays(1));
 
     private IEnumerable<IGrouping<string, CategoryDto>> CategoryGroups => categories
-        .Where(c => !c.IsArchived && c.Bucket is "Needs" or "Wants" or "Savings" or "Transfer")
+        // Instalment Payment is set by linking a payment to its plan, never picked by hand: on its own it would hide spending.
+        .Where(c => !c.IsArchived && c.Bucket is "Needs" or "Wants" or "Savings" or "Transfer" && c.Name != "Instalment Payment")
         .GroupBy(c => c.Bucket);
 
     private string EmptyText => Current switch
     {
         "sort" => "Nothing to sort. Every purchase has a category.",
+        "plans" => "Nothing on Atome or SPayLater. Open a purchase and tap \"Bought on Atome or SPayLater\".",
         "shared" => "No shared bills. Paid for friends too? Open the entry and tap \"I paid for others too\".",
         _ when !string.IsNullOrWhiteSpace(search) => $"Nothing matches \"{search}\".",
         "all" => "Nothing here yet. Apple Pay taps appear on their own, or use Add.",

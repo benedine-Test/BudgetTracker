@@ -164,7 +164,24 @@ public class Transaction
     /// <summary>On money in: the shared bill this pays back.</summary>
     public int? RepaysId { get; set; }
 
+    /// <summary>
+    /// Bought now, paid later in instalments (Atome, SPayLater): who runs the plan. Null = paid in full.
+    /// A plan's purchase sits on no account (the money leaves as each instalment is paid) and counts
+    /// toward the budget one instalment at a time, in the pay period each is due (see Services.InstalmentPlans).
+    /// </summary>
+    public string? PlanProvider { get; set; }
+    /// <summary>How many payments the plan has (Atome: 3; SPayLater: 1, 3, 6 or 12).</summary>
+    public int? PlanInstalments { get; set; }
+    /// <summary>When the first payment is due; each later one a month after it.</summary>
+    public DateOnly? PlanFirstDue { get; set; }
+    /// <summary>Fees and interest on top of the price, for the whole plan. Spread over the instalments.</summary>
+    public decimal? PlanFee { get; set; }
+    /// <summary>On money out: the instalment plan this payment pays (filed as Instalment Payment, which never counts as spend).</summary>
+    public int? PaysPlanId { get; set; }
+
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+
+    public bool IsPlan => PlanProvider is not null && PlanInstalments is > 0 && PlanFirstDue is not null;
 
     /// <summary>What this entry costs you: your share of a shared bill, else all of it.</summary>
     public decimal CountedAmount => MyShare ?? Amount;
